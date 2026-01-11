@@ -1,0 +1,13 @@
+# Ignorar variáveis de ambiente (SEGURANÇA CRÍTICA)
+.env
+
+# Ignorar ambiente virtual do Python (Gerado pelo uv)
+.venv/
+venv/
+
+# Ignorar arquivos compilados do Python (lixo gerado na execução)
+__pycache__/
+*.pyc
+
+# Ignorar banco de dados local do Pinecone/Chroma (caso gere arquivos locais)
+chroma_db/
