@@ -1,17 +1,27 @@
 from fastapi import APIRouter, HTTPException
 from pydantic import BaseModel
 from typing import List
-from openai import OpenAI
 import os
 import time
-from shared import buscar_contratos
+from pinecone_utils import buscar_documentos
+# NOVAS IMPORTAÇÕES PARA GROQ
+from langchain_groq import ChatGroq
+from langchain_core.messages import SystemMessage, HumanMessage
 
 router = APIRouter()
-client = OpenAI(api_key=os.getenv("OPENAI_API_KEY"))
+
+# Configuração do LLM (Groq)
+# O modelo 'llama-3.1-70b-versatile' é muito bom. Se der erro, tente 'llama3-70b-8192'
+GROQ_API_KEY = os.getenv("GROQ_API_KEY")
+llm = ChatGroq(
+    temperature=0.3, 
+    model_name="llama-3.1-70b-versatile", 
+    api_key=GROQ_API_KEY
+)
 
 class QuestionRequest(BaseModel):
     question: str
-    max_results: int = 50
+    max_results: int = 5
 
 class QuestionResponse(BaseModel):
     answer: str
@@ -19,89 +29,45 @@ class QuestionResponse(BaseModel):
 
 @router.post("/ask", response_model=QuestionResponse)
 async def ask_question(request: QuestionRequest):
-    """Responde a perguntas sobre contratos usando o LLM com base nos resultados da busca semântica."""
     start_time = time.time()
     
     try:
-        # Validação básica da pergunta
-        if not request.question or not request.question.strip():
-            raise HTTPException(status_code=400, detail="A pergunta não pode estar vazia")
-            
-        print(f"[LLM] Recebida pergunta: '{request.question}' (max_results={request.max_results})")
+        print(f"[Groq] Pergunta: '{request.question}'")
         
-        # 1. Busca direta no Pinecone usando a função buscar_documentos
-        # IMPORTANTE: Contornando a função buscar_contratos para evitar incompatibilidade de formatos
-        from pinecone_utils import buscar_documentos
+        # 1. Busca documentos relevantes (Embeddings Locais -> Pinecone)
+        docs = buscar_documentos(request.question, request.max_results)
         
-        print(f"[LLM] Realizando busca semântica direta...")
-        try:
-            # Busca direta nos documentos
-            documentos = buscar_documentos(request.question, request.max_results)
-            
-            # Verifica se há resultados
-            if not documentos or len(documentos) == 0:
-                print(f"[LLM] Nenhum documento relevante encontrado.")
-                raise HTTPException(status_code=404, detail="Nenhum documento relevante encontrado.")
-            
-            print(f"[LLM] Encontrados {len(documentos)} documentos relevantes.")
-        except Exception as e:
-            print(f"[LLM] Erro na busca: {str(e)}")
-            raise HTTPException(status_code=500, detail=f"Erro ao processar a consulta: {str(e)}")
-        
-        # 3. Prepara contexto para o LLM diretamente dos documentos encontrados
-        context = "\n\n".join(
-            f"[Documento {i+1} - {doc['arquivo']}]\n{doc['texto']}"
-            for i, doc in enumerate(documentos)
+        if not docs:
+            return QuestionResponse(answer="Não encontrei informações nos contratos sobre isso.", sources=[])
+
+        # 2. Monta o contexto
+        contexto_texto = "\n\n".join(
+            f"--- Documento: {d['arquivo']} ---\n{d['texto']}" 
+            for d in docs
         )
 
-        # 4. Geração da resposta com o LLM
-        modelo = os.getenv("OPENAI_MODEL", "gpt-4o-mini")
-        print(f"[LLM] Gerando resposta com o modelo {modelo}...")
-        
-        try:
-            resposta_final = client.chat.completions.create(
-                model=modelo,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": "Você é um assistente especializado em contratos imobiliários com acesso a uma base de documentos. "
-                                   "Suas respostas devem ser:"
-                                   "\n1. DETALHADAS - Forneça informações completas e abrangentes sobre o que foi perguntado."
-                                   "\n2. ESPECÍFICAS - Quando a pergunta for sobre pessoas, entidades ou cláusulas, inclua TODOS os detalhes disponíveis nos documentos."
-                                   "\n3. ESTRUTURADAS - Organize a resposta de forma clara, usando listas ou seções quando apropriado."
-                                   "\n4. BASEADAS EM EVIDÊNCIAS - Cite explicitamente de qual documento/contrato a informação foi extraída."
-                                   "\n. Cite explicitamente codigos de barras, caso as informações sejam de boletos de cobrança."
-                    },
-                    {
-                        "role": "user",
-                        "content": f"Documentos:\n{context}\n\nPergunta: {request.question}"
-                    }
-                ],
-                temperature=0.5
-            )
-            
-            answer = resposta_final.choices[0].message.content
-        except Exception as e:
-            print(f"[LLM] Erro ao gerar resposta: {str(e)}")
-            raise HTTPException(status_code=500, detail="Erro ao gerar resposta. Tente novamente.")
+        # 3. Monta o Prompt para o Llama 3 (via Groq)
+        system_prompt = """Você é um advogado assistente AI especializado em análise de contratos.
+        Use APENAS o contexto fornecido abaixo para responder à pergunta do usuário.
+        Se a informação não estiver no contexto, diga que não sabe.
+        Cite o nome do arquivo de onde tirou a informação."""
 
-        # 5. Prepara e retorna a resposta diretamente dos documentos
-        response = {
-            "answer": answer,
-            "sources": [{
-                "filename": doc["arquivo"],
-                "text": doc["texto"]
-            } for doc in documentos]
-        }
+        user_prompt = f"""Contexto:\n{contexto_texto}\n\nPergunta: {request.question}"""
+
+        messages = [
+            SystemMessage(content=system_prompt),
+            HumanMessage(content=user_prompt)
+        ]
+
+        # 4. Chama a Groq
+        print(f"[Groq] Gerando resposta com Llama 3...")
+        resposta_ai = llm.invoke(messages)
         
-        elapsed_time = time.time() - start_time
-        print(f"[LLM] Resposta gerada em {elapsed_time:.2f} segundos.")
+        return QuestionResponse(
+            answer=resposta_ai.content,
+            sources=[{"filename": d["arquivo"], "text": d["texto"]} for d in docs]
+        )
         
-        return response
-        
-    except HTTPException as e:
-        # Repassa exceções HTTP
-        raise
     except Exception as e:
-        print(f"[LLM] Erro ao processar pergunta: {str(e)}")
-        raise HTTPException(status_code=500, detail=f"Erro ao processar pergunta: {str(e)}")
+        print(f"[Groq] Erro: {str(e)}")
+        raise HTTPException(status_code=500, detail=str(e))
