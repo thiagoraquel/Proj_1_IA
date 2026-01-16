@@ -15,13 +15,13 @@ router = APIRouter()
 GROQ_API_KEY = os.getenv("GROQ_API_KEY")
 llm = ChatGroq(
     temperature=0.3, 
-    model_name="llama-3.1-70b-versatile", 
+    model_name="llama-3.3-70b-versatile", 
     api_key=GROQ_API_KEY
 )
 
 class QuestionRequest(BaseModel):
     question: str
-    max_results: int = 5
+    max_results: int = 15
 
 class QuestionResponse(BaseModel):
     answer: str
@@ -48,7 +48,8 @@ async def ask_question(request: QuestionRequest):
 
         # 3. Monta o Prompt para o Llama 3 (via Groq)
         system_prompt = """Você é um advogado assistente AI especializado em análise de contratos.
-        Use APENAS o contexto fornecido abaixo para responder à pergunta do usuário.
+        Sua tarefa é cruzar informações: identifique o arquivo correto baseado no nome da pessoa e procure o valor dentro dos trechos desse mesmo arquivo.
+        Use APENAS o contexto fornecido.
         Se a informação não estiver no contexto, diga que não sabe.
         Cite o nome do arquivo de onde tirou a informação."""
 

@@ -7,7 +7,7 @@ from typing import List
 import uvicorn
 from pinecone import Pinecone
 # Importa o modelo local já configurado no utils para economizar memória
-from pinecone_utils import gerar_embedding, conectar_pinecone as conectar_utils, inicializar_pinecone
+from pinecone_utils import gerar_embedding, inicializar_pinecone
 
 diretorio_atual = os.path.dirname(os.path.abspath(__file__))
 env_path = os.path.join(diretorio_atual, '.env')
@@ -86,6 +86,44 @@ def buscar_contratos(
     except Exception as e:
         print(f"Erro busca: {e}")
         raise HTTPException(status_code=500, detail=str(e))
+    
+@app.get("/contratos", response_model=SearchResponse)
+def listar_contratos(
+    skip: int = Query(0, description="Pular X registros"),
+    limit: int = Query(10, description="Total de registros")
+):
+    global index
+    garantir_conexao()
+    
+    try:
+        # Cria um vetor "fantasma" de zeros apenas para puxar qualquer coisa do banco
+        # Importante: Tamanho 384 para bater com o modelo MiniLM
+        dummy_vector = [0.0] * 384
+        
+        # Pede ao Pinecone os documentos (sem buscar por similaridade real)
+        results = index.query(
+            vector=dummy_vector,
+            top_k=limit + skip,
+            include_metadata=True
+        )
+        
+        res_formatado = []
+        # Pula os 'skip' primeiros e pega o resto
+        matches = results.matches[skip:] if results.matches else []
+        
+        for match in matches:
+            res_formatado.append(ContratoResponse(
+                arquivo=match.metadata.get("arquivo", "Desconhecido"),
+                texto=match.metadata.get("texto", "")[:200] + "...", # Mostra só o começo
+                score=match.score if match.score else 0.0
+            ))
+            
+        return SearchResponse(resultados=res_formatado, total=100) # Total estimado
+        
+    except Exception as e:
+        print(f"Erro ao listar: {e}")
+        # Retorna lista vazia em vez de quebrar
+        return SearchResponse(resultados=[], total=0)
 
 if __name__ == "__main__":
     uvicorn.run("api_pinecone:app", host="127.0.0.1", port=8000, reload=True)

@@ -58,9 +58,9 @@ def processar_contrato(caminho_pdf):
         
         # Chunking
         splitter = RecursiveCharacterTextSplitter(
-            separators=["\n\n", "\n", "CLÁUSULA", "Cláusula", ". ", " ", ""],
-            chunk_size=500,
-            chunk_overlap=50
+        separators=["\n\n", "\n", "CLÁUSULA", "Cláusula", ". ", " ", ""],
+        chunk_size=1000, # <--- Dobramos o tamanho!
+        chunk_overlap=200 # <--- Aumentamos a repetição para garantir contexto
         )
         documentos = splitter.split_documents(dados)
         
